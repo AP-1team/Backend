@@ -454,11 +454,28 @@ def pay_settlement(group_id: int, auth_data=Depends(auth.get_current_user_and_to
 
 
 @app.post("/api/groups/{group_id}/payment-request")
-def request_payment(group_id: int, auth_data=Depends(auth.get_current_user_and_token),
-                    db: Session = Depends(get_db)):
+async def request_payment(group_id: int, auth_data=Depends(auth.get_current_user_and_token),
+                          db: Session = Depends(get_db)):
     user, _ = auth_data
     group = require_group(db, group_id)
     require_participant(db, group_id, user.id)
+    if group.author_id == user.id:
+        # 방장의 구매 신청: 참여자 전원에게 결제 요청 알림 + 채팅방에 결제 카드 표시
+        if group_status(group, count_participants(db, group.id)) != "FULL":
+            raise fail("GROUP_NOT_FULL", "모집 인원이 모두 차야 구매 신청을 할 수 있습니다.", 409)
+        participants = db.query(models.GroupParticipant).filter_by(group_id=group_id).all()
+        for participant in participants:
+            if participant.user_id != user.id:
+                db.add(models.Notification(
+                    user_id=participant.user_id, group_id=group.id, type="PAYMENT_REQUEST",
+                    message=f"[{group.title}] 방장이 구매를 신청했습니다. 결제를 승인해 주세요."
+                ))
+        db.commit()
+        payload = {"type": "MESSAGE", "id": f"payment-{group.id}-{int(datetime.utcnow().timestamp())}",
+                   "userId": user.id, "username": user.username, "messageType": "PAYMENT_REQUEST",
+                   "content": "구매 신청", "createdAt": datetime.utcnow().isoformat()}
+        await broadcast(group_id, payload)
+        return {"success": True, "data": {key: value for key, value in payload.items() if key != "type"}}
     if group.author_id != user.id:
         notification = models.Notification(
             user_id=group.author_id, group_id=group.id, type="PAYMENT_REQUEST",
